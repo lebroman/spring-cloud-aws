@@ -45,6 +45,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
@@ -277,6 +278,49 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 		LifecycleHandler.get().stop(this.messageSources, this.messageSink);
 		shutdownComponentsTaskExecutor();
 		logger.debug("Container {} stopped", getId());
+	}
+
+	/**
+	 * Reconfigure this container at runtime. In addition to updating {@link ContainerOptions} (as
+	 * {@link AbstractMessageListenerContainer#reconfigure} does), this override immediately propagates
+	 * {@code maxConcurrentMessages} and {@code maxMessagesPerPoll} changes to every running
+	 * {@link io.awspring.cloud.sqs.listener.source.PollingMessageSource} via
+	 * {@link BackPressureHandler#resize(int, int)}.
+	 * <p>
+	 * If the container uses the default {@link org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor} and
+	 * concurrency is <em>increased</em>, the pool is also grown to match. Decreasing pool size is not forced; idle
+	 * threads will time out naturally.
+	 * <p>
+	 * If the container is not running, only the options are updated (no resize is attempted).
+	 */
+	@Override
+	public void reconfigure(Consumer<B> options) {
+		super.reconfigure(options);
+		if (!isRunning() || this.messageSources == null) {
+			return;
+		}
+		O opts = getContainerOptions();
+		int newMax = opts.getMaxConcurrentMessages();
+		int newBatch = opts.getMaxMessagesPerPoll();
+		logger.info("Container {} reconfigure: maxConcurrentMessages={}, maxMessagesPerPoll={}", getId(), newMax,
+				newBatch);
+		for (MessageSource<T> source : this.messageSources) {
+			ConfigUtils.INSTANCE.acceptIfInstance(source, PollingMessageSource.class,
+					pms -> pms.getBackPressureHandler().resize(newMax, newBatch));
+		}
+		maybeResizeTaskExecutor(newMax);
+	}
+
+	private void maybeResizeTaskExecutor(int newMax) {
+		if (this.componentsTaskExecutor instanceof org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor tpte) {
+			int newPoolSize = newMax * (this.messageSources != null ? this.messageSources.size() : 1);
+			if (newPoolSize > tpte.getMaxPoolSize()) {
+				tpte.setMaxPoolSize(newPoolSize);
+				tpte.setCorePoolSize(newPoolSize);
+				tpte.setQueueCapacity(newPoolSize);
+				logger.debug("Container {} thread pool grown to {}", getId(), newPoolSize);
+			}
+		}
 	}
 
 	protected TaskExecutor getComponentsTaskExecutor() {

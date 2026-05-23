@@ -78,6 +78,21 @@ public interface BackPressureHandler {
 	boolean drain(Duration timeout);
 
 	/**
+	 * Resize the handler to use a new maximum concurrency and batch size. This method is called at runtime when
+	 * {@link io.awspring.cloud.sqs.listener.MessageListenerContainer#reconfigure} is invoked on a running container.
+	 * <p>
+	 * Implementations should apply the new limits as soon as possible without disrupting messages already in-flight.
+	 * Increasing concurrency takes effect immediately; decreasing concurrency is eventually consistent — in-flight
+	 * messages continue until they complete, after which no new permits above the new limit will be granted.
+	 * <p>
+	 * The default implementation is a no-op, preserving backward compatibility for custom implementations.
+	 * @param maxConcurrentMessages the new maximum number of messages processed concurrently per queue.
+	 * @param maxMessagesPerPoll the new maximum number of messages fetched per SQS poll request.
+	 */
+	default void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+	}
+
+	/**
 	 * @author Loïc Rouchon
 	 * @since 4.0.0
 	 */

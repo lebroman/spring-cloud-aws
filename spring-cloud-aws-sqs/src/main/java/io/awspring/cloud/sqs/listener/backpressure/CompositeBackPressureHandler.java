@@ -69,10 +69,9 @@ public class CompositeBackPressureHandler implements BatchAwareBackPressureHandl
 
 	private String id;
 
-	private final int batchSize;
+	private volatile int batchSize;
 
 	private final Duration noPermitsReturnedWaitTimeout;
-
 	private final List<BackPressureHandler> backPressureHandlers;
 
 	private final ReentrantLock noPermitsReturnedWaitLock = new ReentrantLock();
@@ -180,6 +179,19 @@ public class CompositeBackPressureHandler implements BatchAwareBackPressureHandl
 		}
 		logger.debug("[{}] Draining back-pressure handlers completed", this.id);
 		return result;
+	}
+
+	/**
+	 * Delegates {@code resize} to all composed {@link BackPressureHandler}s and updates the composite batch size.
+	 */
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		this.batchSize = maxMessagesPerPoll;
+		for (BackPressureHandler handler : backPressureHandlers) {
+			handler.resize(maxConcurrentMessages, maxMessagesPerPoll);
+		}
+		logger.debug("[{}] Resized to maxConcurrentMessages={}, maxMessagesPerPoll={}", this.id, maxConcurrentMessages,
+				maxMessagesPerPoll);
 	}
 
 	private static Duration maxDuration(Duration first, Duration second) {
