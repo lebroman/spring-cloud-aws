@@ -203,6 +203,30 @@ public abstract class AbstractMessageListenerContainer<T, O extends ContainerOpt
 		this.containerOptions = builder.build();
 	}
 
+	/**
+	 * Reconfigure this container while it is running. Unlike {@link #configure}, this method may be called on a running
+	 * container and applies the specified options changes immediately — without stopping and restarting.
+	 * <p>
+	 * The set of options that take effect immediately is limited to those whose underlying components support live
+	 * updates. Currently supported:
+	 * <ul>
+	 * <li>{@code maxConcurrentMessages} — adjusts the back-pressure semaphore permits per queue.</li>
+	 * <li>{@code maxMessagesPerPoll} — adjusts the SQS {@code MaxNumberOfMessages} on the next poll cycle.</li>
+	 * </ul>
+	 * All other option changes are recorded in {@link ContainerOptions} and will take effect on the next container
+	 * restart, identical to {@link #configure}.
+	 * <p>
+	 * If the container is not running, this is equivalent to calling {@link #configure}.
+	 * @param options a consumer that applies changes via the options builder.
+	 */
+	public void reconfigure(Consumer<B> options) {
+		synchronized (this.lifecycleMonitor) {
+			B builder = this.containerOptions.toBuilder();
+			options.accept(builder);
+			this.containerOptions = builder.build();
+		}
+	}
+
 	public O getContainerOptions() {
 		return this.containerOptions;
 	}

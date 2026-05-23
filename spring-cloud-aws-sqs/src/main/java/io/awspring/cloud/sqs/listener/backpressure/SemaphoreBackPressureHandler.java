@@ -40,9 +40,9 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 
 	private final Semaphore semaphore;
 
-	private final int batchSize;
+	private volatile int batchSize;
 
-	private final int totalPermits;
+	private volatile int totalPermits;
 
 	private final Duration acquireTimeout;
 
@@ -209,6 +209,24 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new IllegalStateException("Interrupted while waiting to acquire permits", e);
+		}
+	}
+
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		synchronized (this) {
+			int previous = this.totalPermits;
+			this.totalPermits = maxConcurrentMessages;
+			this.batchSize = maxMessagesPerPoll;
+			if (maxConcurrentMessages > previous) {
+				this.semaphore.release(maxConcurrentMessages - previous);
+			}
+			else if (maxConcurrentMessages < previous) {
+				int toReduce = Math.min(previous - maxConcurrentMessages, this.semaphore.availablePermits());
+				if (toReduce > 0) {
+					this.semaphore.acquireUninterruptibly(toReduce);
+				}
+			}
 		}
 	}
 

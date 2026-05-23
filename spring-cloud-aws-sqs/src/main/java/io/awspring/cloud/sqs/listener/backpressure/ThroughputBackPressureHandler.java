@@ -71,8 +71,7 @@ public class ThroughputBackPressureHandler implements BackPressureHandler, Ident
 
 	private final AtomicBoolean drained = new AtomicBoolean(false);
 
-	private final int batchSize;
-
+	private volatile int batchSize;
 	private String id = getClass().getSimpleName();
 
 	private ThroughputBackPressureHandler(Builder builder) {
@@ -144,6 +143,12 @@ public class ThroughputBackPressureHandler implements BackPressureHandler, Ident
 		logger.debug("[{}] Draining", this.id);
 		drained.set(true);
 		return true;
+	}
+
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		this.batchSize = maxMessagesPerPoll;
+		logger.debug("[{}] Batch size updated to {}", this.id, maxMessagesPerPoll);
 	}
 
 	private enum CurrentThroughputMode {

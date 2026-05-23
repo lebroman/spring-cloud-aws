@@ -39,4 +39,12 @@ public interface PollingMessageSource<T>
 	 */
 	void setBackPressureHandler(BackPressureHandler backPressureHandler);
 
+	/**
+	 * Return the {@link BackPressureHandler} currently used by this source. The returned instance can be used to call
+	 * {@link BackPressureHandler#resize} at runtime to adjust concurrency and batch size without restarting the
+	 * container.
+	 * @return the back-pressure handler.
+	 */
+	BackPressureHandler getBackPressureHandler();
+
 }

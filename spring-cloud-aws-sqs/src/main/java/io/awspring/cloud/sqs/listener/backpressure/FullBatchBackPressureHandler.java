@@ -47,7 +47,7 @@ public class FullBatchBackPressureHandler implements BatchAwareBackPressureHandl
 
 	private static final Logger logger = LoggerFactory.getLogger(FullBatchBackPressureHandler.class);
 
-	private final int batchSize;
+	private volatile int batchSize;
 
 	private String id = getClass().getSimpleName();
 
@@ -93,6 +93,12 @@ public class FullBatchBackPressureHandler implements BatchAwareBackPressureHandl
 	@Override
 	public boolean drain(Duration timeout) {
 		return true;
+	}
+
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		this.batchSize = maxMessagesPerPoll;
+		logger.debug("[{}] Batch size updated to {}", this.id, maxMessagesPerPoll);
 	}
 
 	public static class Builder {

@@ -53,11 +53,11 @@ public class ConcurrencyLimiterBlockingBackPressureHandler
 
 	private static final Logger logger = LoggerFactory.getLogger(ConcurrencyLimiterBlockingBackPressureHandler.class);
 
-	private final Semaphore semaphore;
+	private final ResizableSemaphore semaphore;
 
-	private final int batchSize;
+	private volatile int batchSize;
 
-	private final int totalPermits;
+	private volatile int totalPermits;
 
 	private final Duration acquireTimeout;
 
@@ -71,7 +71,7 @@ public class ConcurrencyLimiterBlockingBackPressureHandler
 				"ConcurrencyLimiterBlockingBackPressureHandler created with configuration "
 						+ "totalPermits: {}, batchSize: {}, acquireTimeout: {}",
 				this.totalPermits, this.batchSize, this.acquireTimeout);
-		this.semaphore = new Semaphore(totalPermits);
+		this.semaphore = new ResizableSemaphore(totalPermits);
 	}
 
 	public static Builder builder() {
@@ -117,7 +117,16 @@ public class ConcurrencyLimiterBlockingBackPressureHandler
 
 	@Override
 	public void release(int amount, ReleaseReason reason) {
-		this.semaphore.release(amount);
+		// Cap the release so that available permits never exceed totalPermits.
+		// This absorbs "excess" in-flight permits that were outstanding during a resize-down
+		// where not all permits could be reclaimed immediately.
+		synchronized (this) {
+			int currentAvailable = this.semaphore.availablePermits();
+			int toRelease = Math.min(amount, this.totalPermits - currentAvailable);
+			if (toRelease > 0) {
+				this.semaphore.release(toRelease);
+			}
+		}
 		logger.debug("[{}] Released {} permits ({}) ({} / {} available)", this.id, amount, reason,
 				this.semaphore.availablePermits(), this.totalPermits);
 	}
@@ -133,6 +142,43 @@ public class ConcurrencyLimiterBlockingBackPressureHandler
 			Thread.currentThread().interrupt();
 			logger.debug("[{}] Draining interrupted", this.id);
 			return false;
+		}
+	}
+
+	/**
+	 * Resize the concurrency limit and batch size of this handler at runtime.
+	 * <p>
+	 * <strong>Increasing</strong> {@code maxConcurrentMessages}: additional permits are released immediately, so new
+	 * polls can start right away.
+	 * <p>
+	 * <strong>Decreasing</strong> {@code maxConcurrentMessages}: excess permits are removed from the semaphore. If more
+	 * messages are currently in-flight than the new limit, the reduction is capped at the number of currently available
+	 * (unused) permits so that in-flight processing is never interrupted.
+	 * @param maxConcurrentMessages the new total permit count (must be &gt; 0 and &ge; {@code maxMessagesPerPoll}).
+	 * @param maxMessagesPerPoll the new batch size for each poll request (must be &gt; 0).
+	 */
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		Assert.isTrue(maxConcurrentMessages > 0, "maxConcurrentMessages must be greater than zero");
+		Assert.isTrue(maxMessagesPerPoll > 0, "maxMessagesPerPoll must be greater than zero");
+		Assert.isTrue(maxConcurrentMessages >= maxMessagesPerPoll,
+				"maxConcurrentMessages must be >= maxMessagesPerPoll");
+		synchronized (this) {
+			int previous = this.totalPermits;
+			this.totalPermits = maxConcurrentMessages;
+			this.batchSize = maxMessagesPerPoll;
+			if (maxConcurrentMessages > previous) {
+				int delta = maxConcurrentMessages - previous;
+				this.semaphore.release(delta);
+				logger.debug("[{}] Concurrency increased from {} to {}: released {} permits", this.id, previous,
+						maxConcurrentMessages, delta);
+			}
+			else if (maxConcurrentMessages < previous) {
+				int desired = previous - maxConcurrentMessages;
+				int reduced = this.semaphore.tryReducePermits(desired);
+				logger.debug("[{}] Concurrency decreased from {} to {}: reduced {} permits (requested {})", this.id,
+						previous, maxConcurrentMessages, reduced, desired);
+			}
 		}
 	}
 
@@ -165,6 +211,31 @@ public class ConcurrencyLimiterBlockingBackPressureHandler
 			Assert.isTrue(this.batchSize > 0, "The batch size must be greater than 0");
 			Assert.isTrue(this.totalPermits >= this.batchSize, "Total permits must be greater than the batch size");
 			return new ConcurrencyLimiterBlockingBackPressureHandler(this);
+		}
+	}
+
+	/**
+	 * A {@link Semaphore} subclass that exposes {@link #tryReducePermits(int)} as a public method, returning the actual
+	 * number of permits removed (capped at available permits to avoid going negative when messages are in-flight).
+	 */
+	static final class ResizableSemaphore extends Semaphore {
+
+		ResizableSemaphore(int permits) {
+			super(permits);
+		}
+
+		/**
+		 * Reduces the available permits by up to {@code reduction}. The reduction is capped at the number of currently
+		 * available permits so that in-flight messages (which have already acquired permits) are never interrupted.
+		 * @param reduction the desired number of permits to remove.
+		 * @return the actual number of permits removed.
+		 */
+		public int tryReducePermits(int reduction) {
+			int actual = Math.min(reduction, availablePermits());
+			if (actual > 0) {
+				super.reducePermits(actual);
+			}
+			return actual;
 		}
 	}
 }
