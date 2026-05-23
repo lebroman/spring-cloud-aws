@@ -41,6 +41,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.slf4j.Logger;
@@ -266,6 +267,40 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 		LifecycleHandler.get().stop(this.messageSources, this.messageSink);
 		shutdownComponentsTaskExecutor();
 		logger.debug("Container {} stopped", getId());
+	}
+
+	/**
+	 * Reconfigure the container options at runtime, then immediately resize the backpressure handler on each polling
+	 * message source to match the new {@code maxConcurrentMessages} and {@code maxMessagesPerPoll} values. If the task
+	 * executor is a {@link ThreadPoolTaskExecutor} and the new concurrency is higher than the current pool size, the
+	 * pool is also grown.
+	 */
+	@Override
+	public void reconfigure(Consumer<B> options) {
+		super.reconfigure(options);
+		if (this.messageSources == null) {
+			return;
+		}
+		int newMax = getContainerOptions().getMaxConcurrentMessages();
+		int newBatch = getContainerOptions().getMaxMessagesPerPoll();
+		this.messageSources.stream().filter(s -> s instanceof PollingMessageSource)
+				.map(s -> ((PollingMessageSource<T>) s).getBackPressureHandler()).filter(h -> h != null)
+				.forEach(h -> h.resize(newMax, newBatch));
+		maybeGrowTaskExecutor(newMax);
+		logger.debug("[{}] Reconfigured: maxConcurrentMessages={}, maxMessagesPerPoll={}", getId(), newMax, newBatch);
+	}
+
+	private void maybeGrowTaskExecutor(int newMax) {
+		TaskExecutor executor = this.componentsTaskExecutor;
+		if (executor instanceof ThreadPoolTaskExecutor) {
+			ThreadPoolTaskExecutor tpte = (ThreadPoolTaskExecutor) executor;
+			int required = newMax * (this.messageSources != null ? this.messageSources.size() : 1);
+			if (required > tpte.getMaxPoolSize()) {
+				tpte.setMaxPoolSize(required);
+				tpte.setCorePoolSize(required);
+				logger.debug("[{}] Task executor pool grown to {}", getId(), required);
+			}
+		}
 	}
 
 	protected TaskExecutor getComponentsTaskExecutor() {

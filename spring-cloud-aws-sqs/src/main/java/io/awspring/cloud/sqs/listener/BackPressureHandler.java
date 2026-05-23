@@ -52,4 +52,15 @@ public interface BackPressureHandler {
 	 */
 	boolean drain(Duration timeout);
 
+	/**
+	 * Resize the concurrency limit and batch size at runtime. The default implementation is a no-op so that existing
+	 * implementations remain binary compatible.
+	 * <p>
+	 * Implementations that support live resizing should override this method.
+	 * @param maxConcurrentMessages the new total permit count.
+	 * @param maxMessagesPerPoll the new batch size per poll.
+	 */
+	default void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+	}
+
 }

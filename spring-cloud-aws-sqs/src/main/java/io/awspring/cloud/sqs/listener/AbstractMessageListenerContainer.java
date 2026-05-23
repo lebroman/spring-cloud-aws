@@ -183,6 +183,20 @@ public abstract class AbstractMessageListenerContainer<T, O extends ContainerOpt
 		this.containerOptions = builder.build();
 	}
 
+	/**
+	 * Reconfigure the container options while it is running. Unlike {@link #configure}, this method does not require
+	 * the container to be stopped. Subclasses should override this method to apply the new options to live components
+	 * (e.g. resizing backpressure handlers).
+	 * @param options a {@link Consumer} that modifies the options builder.
+	 */
+	public void reconfigure(Consumer<B> options) {
+		synchronized (this.lifecycleMonitor) {
+			B builder = this.containerOptions.toBuilder();
+			options.accept(builder);
+			this.containerOptions = builder.build();
+		}
+	}
+
 	public O getContainerOptions() {
 		return this.containerOptions;
 	}

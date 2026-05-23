@@ -35,11 +35,11 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 
 	private static final Logger logger = LoggerFactory.getLogger(SemaphoreBackPressureHandler.class);
 
-	private final Semaphore semaphore;
+	private final ResizableSemaphore semaphore;
 
-	private final int batchSize;
+	private volatile int batchSize;
 
-	private final int totalPermits;
+	private volatile int totalPermits;
 
 	private final Duration acquireTimeout;
 
@@ -56,7 +56,7 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 		this.totalPermits = builder.totalPermits;
 		this.acquireTimeout = builder.acquireTimeout;
 		this.backPressureConfiguration = builder.backPressureMode;
-		this.semaphore = new Semaphore(totalPermits);
+		this.semaphore = new ResizableSemaphore(totalPermits);
 		this.currentThroughputMode = BackPressureMode.FIXED_HIGH_THROUGHPUT.equals(backPressureConfiguration)
 				? CurrentThroughputMode.HIGH
 				: CurrentThroughputMode.LOW;
@@ -175,7 +175,13 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 				this.semaphore.availablePermits());
 		maybeSwitchToHighThroughputMode(amount);
 		int permitsToRelease = getPermitsToRelease(amount);
-		this.semaphore.release(permitsToRelease);
+		// Cap at totalPermits so that excess in-flight permits (from a resize-down) are absorbed
+		synchronized (this) {
+			int toRelease = Math.min(permitsToRelease, this.totalPermits - this.semaphore.availablePermits());
+			if (toRelease > 0) {
+				this.semaphore.release(toRelease);
+			}
+		}
 		logger.trace("Released {} permits for {}. Permits left: {}", permitsToRelease, this.id,
 				this.semaphore.availablePermits());
 	}
@@ -193,6 +199,42 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 			logger.debug("{} unused permit(s), setting TM HIGH for {}. Permits left: {}", amount, this.id,
 					this.semaphore.availablePermits());
 			this.currentThroughputMode = CurrentThroughputMode.HIGH;
+		}
+	}
+
+	/**
+	 * Resize the concurrency limit and batch size at runtime.
+	 * <p>
+	 * <strong>Increasing</strong>: additional permits are released immediately.
+	 * <p>
+	 * <strong>Decreasing</strong>: excess permits are removed from the semaphore. If messages are in-flight, the
+	 * reduction is capped at currently available permits so that in-flight processing is never interrupted. Excess
+	 * permits held by in-flight messages are absorbed when those messages call {@link #release}.
+	 * @param maxConcurrentMessages the new total permit count (must be &gt; 0 and &ge; {@code maxMessagesPerPoll}).
+	 * @param maxMessagesPerPoll the new batch size per poll (must be &gt; 0).
+	 */
+	@Override
+	public void resize(int maxConcurrentMessages, int maxMessagesPerPoll) {
+		Assert.isTrue(maxConcurrentMessages > 0, "maxConcurrentMessages must be greater than zero");
+		Assert.isTrue(maxMessagesPerPoll > 0, "maxMessagesPerPoll must be greater than zero");
+		Assert.isTrue(maxConcurrentMessages >= maxMessagesPerPoll,
+				"maxConcurrentMessages must be >= maxMessagesPerPoll");
+		synchronized (this) {
+			int previous = this.totalPermits;
+			this.totalPermits = maxConcurrentMessages;
+			this.batchSize = maxMessagesPerPoll;
+			if (maxConcurrentMessages > previous) {
+				int delta = maxConcurrentMessages - previous;
+				this.semaphore.release(delta);
+				logger.debug("[{}] Concurrency increased from {} to {}: released {} permits", this.id, previous,
+						maxConcurrentMessages, delta);
+			}
+			else if (maxConcurrentMessages < previous) {
+				int desired = previous - maxConcurrentMessages;
+				int reduced = this.semaphore.tryReducePermits(desired);
+				logger.debug("[{}] Concurrency decreased from {} to {}: reduced {} permits (requested {})", this.id,
+						previous, maxConcurrentMessages, reduced, desired);
+			}
 		}
 	}
 
@@ -254,6 +296,29 @@ public class SemaphoreBackPressureHandler implements BatchAwareBackPressureHandl
 			return new SemaphoreBackPressureHandler(this);
 		}
 
+	}
+
+	/**
+	 * A {@link Semaphore} subclass that exposes {@link #tryReducePermits(int)}, capping at currently available permits
+	 * to avoid going negative when messages are in-flight.
+	 */
+	static final class ResizableSemaphore extends Semaphore {
+
+		ResizableSemaphore(int permits) {
+			super(permits);
+		}
+
+		/**
+		 * Reduces available permits by up to {@code reduction}, capped at currently available permits.
+		 * @return the actual number of permits removed.
+		 */
+		public int tryReducePermits(int reduction) {
+			int actual = Math.min(reduction, availablePermits());
+			if (actual > 0) {
+				super.reducePermits(actual);
+			}
+			return actual;
+		}
 	}
 
 }

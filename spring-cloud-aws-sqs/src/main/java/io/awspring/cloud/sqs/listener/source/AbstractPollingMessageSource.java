@@ -126,6 +126,11 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 	}
 
 	@Override
+	public BackPressureHandler getBackPressureHandler() {
+		return this.backPressureHandler;
+	}
+
+	@Override
 	public void setAcknowledgementProcessor(AcknowledgementProcessor<T> acknowledgementProcessor) {
 		Assert.notNull(acknowledgementProcessor, "acknowledgementProcessor cannot be null");
 		this.acknowledgmentProcessor = acknowledgementProcessor;

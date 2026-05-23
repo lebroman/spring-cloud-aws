@@ -39,4 +39,12 @@ public interface PollingMessageSource<T>
 	 */
 	void setBackPressureHandler(BackPressureHandler backPressureHandler);
 
+	/**
+	 * Return the {@link BackPressureHandler} currently used by this source, or {@code null} if not yet configured.
+	 * @return the handler, or {@code null}.
+	 */
+	default BackPressureHandler getBackPressureHandler() {
+		return null;
+	}
+
 }
